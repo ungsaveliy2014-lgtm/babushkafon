@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+  <title>Бабушкофон</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', sans-serif; background: #000; color: #fff; height: 100vh; display: flex; justify-content: center; align-items: center; }
+    .screen { width: 100%; max-width: 800px; padding: 20px; }
+    .hidden { display: none !important; }
+    .login-box { background: #1a1a1a; border: 1px solid #333; border-radius: 12px; padding: 30px; text-align: center; max-width: 360px; margin: 0 auto; }
+    input { width: 100%; padding: 15px; font-size: 1.2rem; background: #0d0d0d; border: 1px solid #444; border-radius: 8px; color: #fff; margin-bottom: 15px; outline: none; }
+    button { background: #2a2a2a; color: #fff; border: 1px solid #555; padding: 15px 25px; border-radius: 12px; cursor: pointer; font-size: 1.1rem; margin: 5px; transition: background 0.2s; }
+    button:hover { background: #3a3a3a; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .error { color: #ff5e5e; margin: 10px 0; }
+    .main-layout { display: flex; gap: 15px; justify-content: center; margin: 20px 0; }
+    .video-container { display: flex; gap: 10px; flex: 1; }
+    .video-wrapper { background: #111; border-radius: 12px; overflow: hidden; width: 48%; aspect-ratio: 4/3; position: relative; }
+    .video-wrapper video { width: 100%; height: 100%; object-fit: cover; }
+    .label { position: absolute; bottom: 8px; left: 12px; background: rgba(0,0,0,0.7); padding: 3px 10px; border-radius: 20px; font-size: 0.9rem; }
+    .users-panel { width: 200px; background: #111; border-radius: 10px; padding: 15px; }
+    .users-panel h3 { margin-bottom: 10px; }
+    #users-list { list-style: none; }
+    #users-list li { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px; border-bottom: 1px solid #222; }
+    #users-list .call-btn { background: #1a4d1a; border-color: #2e7d32; font-size: 0.9rem; padding: 4px 10px; }
+    .status { text-align: center; color: #aaa; margin-top: 15px; }
+    #hangup-btn { width: 100%; }
+  </style>
+</head>
+<body>
+  <div id="login-screen" class="screen">
+    <div class="login-box">
+      <h1>Введите пароль</h1>
+      <input type="password" id="password-input" placeholder="Пароль" autofocus>
+      <button id="login-btn">Войти</button>
+      <p id="login-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="name-screen" class="screen hidden">
+    <div class="login-box">
+      <h1>Как вас зовут?</h1>
+      <input type="text" id="name-input" placeholder="Ваше имя" autofocus>
+      <button id="name-btn">Продолжить</button>
+      <p id="name-error" class="error"></p>
+    </div>
+  </div>
+
+  <div id="call-screen" class="screen hidden">
+    <div class="main-layout">
+      <div class="video-container">
+        <div class="video-wrapper local">
+          <video id="local-video" autoplay muted playsinline></video>
+          <span class="label">Вы</span>
+        </div>
+        <div class="video-wrapper remote">
+          <video id="remote-video" autoplay playsinline></video>
+          <span class="label">Собеседник</span>
+        </div>
+      </div>
+      <div class="users-panel">
+        <h3>Онлайн</h3>
+        <ul id="users-list"><li>Никого нет</li></ul>
+      </div>
+    </div>
+    <button id="hangup-btn" disabled>📴 Завершить звонок</button>
+    <div id="incoming-notification" class="incoming hidden">
+      <p>Входящий от <span id="caller-id"></span></p>
+      <button id="answer-btn">✅ Ответить</button>
+      <button id="reject-btn">❌ Отклонить</button>
+    </div>
+    <p id="status" class="status"></p>
+  </div>
+
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <script>
+    // Всё работает через текущий хост (Render даст свой URL)
+    const WS_URL = 'ws://' + location.host;
+    const PEER_CONFIG = {
+      host: location.hostname,
+      port: location.port || (location.protocol === 'https:' ? 443 : 80),
+      path: '/myapp',
+      secure: location.protocol === 'https:',
+      debug: 0
+    };
+
+    const loginScreen = document.getElementById('login-screen');
+    const nameScreen = document.getElementById('name-screen');
+    const callScreen = document.getElementById('call-screen');
+    const passwordInput = document.getElementById('password-input');
+    const loginBtn = document.getElementById('login-btn');
+    const nameInput = document.getElementById('name-input');
+    const nameBtn = document.getElementById('name-btn');
+    const usersList = document.getElementById('users-list');
+    const localVideo = document.getElementById('local-video');
+    const remoteVideo = document.getElementById('remote-video');
+    const hangupBtn = document.getElementById('hangup-btn');
+    const incomingDiv = document.getElementById('incoming-notification');
+    const callerIdSpan = document.getElementById('caller-id');
+    const answerBtn = document.getElementById('answer-btn');
+    const rejectBtn = document.getElementById('reject-btn');
+    const statusP = document.getElementById('status');
+
+    let peer = null, localStream = null, currentCall = null, incomingCall = null, myPeerId = null, ws = null;
+    let tempId = 'temp-' + Math.random().toString(36).substr(2, 9);
+
+    loginBtn.onclick = () => {
+      if (passwordInput.value.trim() === '12345') {
+        loginScreen.classList.add('hidden');
+        nameScreen.classList.remove('hidden');
+      } else {
+        document.getElementById('login-error').textContent = 'Неверный пароль';
+      }
+    };
+
+    nameBtn.onclick = async () => {
+      const name = nameInput.value.trim();
+      if (!name) { document.getElementById('name-error').textContent = 'Введите имя'; return; }
+      nameScreen.classList.add('hidden');
+      callScreen.classList.remove('hidden');
+      await initApp(name);
+    };
+
+    async function initApp(name) {
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localVideo.srcObject = localStream;
+        statusP.textContent = 'Подключаемся...';
+
+        ws = new WebSocket(WS_URL);
+        ws.onopen = () => {
+          statusP.textContent = 'Список активен.';
+          ws.send(JSON.stringify({ type: 'register', name, peerId: tempId }));
+        };
+        ws.onmessage = (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.type === 'list') updateUsersList(msg.users);
+          } catch (err) {}
+        };
+        ws.onclose = () => statusP.textContent = 'Связь с сервером списка потеряна.';
+        ws.onerror = () => statusP.textContent = 'Ошибка связи с сервером списка';
+
+        peer = new Peer(undefined, PEER_CONFIG);
+
+        peer.on('open', (id) => {
+          myPeerId = id;
+          statusP.textContent = 'Готов к звонкам.';
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'register', name, peerId: id }));
+          }
+        });
+
+        peer.on('call', (call) => {
+          if (currentCall) { call.close(); return; }
+          incomingCall = call;
+          const callerName = [...document.querySelectorAll('#users-list li')]
+              .find(li => li.dataset?.peer === call.peer)?.textContent?.trim() || call.peer;
+          callerIdSpan.textContent = callerName;
+          incomingDiv.classList.remove('hidden');
+          call.on('stream', (remoteStream) => { remoteVideo.srcObject = remoteStream; hangupBtn.disabled = false; });
+          call.on('close', endCall);
+          call.on('error', (err) => { statusP.textContent = 'Ошибка звонка: ' + err.message; endCall(); });
+        });
+
+        peer.on('error', (err) => {
+          console.error('Peer error:', err);
+          statusP.textContent = 'Ошибка PeerJS: ' + err.message;
+        });
+
+        peer.on('disconnected', () => {
+          statusP.textContent = 'Переподключение...';
+          peer.reconnect();
+        });
+
+      } catch (e) {
+        statusP.textContent = 'Нет доступа к камере/микрофону.';
+      }
+    }
+
+    function updateUsersList(users) {
+      usersList.innerHTML = '';
+      const filtered = users.filter(u => u.peerId !== myPeerId && u.peerId !== tempId);
+      if (filtered.length === 0) {
+        usersList.innerHTML = '<li>Никого нет</li>';
+        return;
+      }
+      filtered.forEach(u => {
+        const li = document.createElement('li');
+        li.textContent = u.name;
+        const btn = document.createElement('button');
+        btn.className = 'call-btn';
+        btn.textContent = '📞';
+        btn.onclick = () => callUser(u.peerId);
+        li.appendChild(btn);
+        li.dataset.peer = u.peerId;
+        usersList.appendChild(li);
+      });
+    }
+
+    function callUser(remoteId) {
+      if (!localStream || !peer || !myPeerId) return;
+      if (currentCall) { statusP.textContent = 'Завершите текущий звонок'; return; }
+      statusP.textContent = 'Звоню...';
+      const call = peer.call(remoteId, localStream);
+      currentCall = call;
+      hangupBtn.disabled = false;
+      call.on('stream', (remoteStream) => { remoteVideo.srcObject = remoteStream; statusP.textContent = 'Разговор начат'; });
+      call.on('close', endCall);
+      call.on('error', (err) => { statusP.textContent = 'Ошибка звонка: ' + err.message; endCall(); });
+    }
+
+    function endCall() {
+      if (currentCall) { currentCall.close(); currentCall = null; }
+      if (remoteVideo.srcObject) {
+        remoteVideo.srcObject.getTracks().forEach(t => t.stop());
+        remoteVideo.srcObject = null;
+      }
+      hangupBtn.disabled = true;
+      incomingDiv.classList.add('hidden');
+      incomingCall = null;
+      statusP.textContent = 'Звонок завершён';
+    }
+
+    hangupBtn.onclick = () => {
+      if (currentCall) currentCall.close();
+      if (incomingCall) { incomingCall.close(); incomingCall = null; }
+      endCall();
+    };
+
+    answerBtn.onclick = () => {
+      if (!incomingCall || !localStream) return;
+      incomingCall.answer(localStream);
+      currentCall = incomingCall;
+      incomingCall = null;
+      hangupBtn.disabled = false;
+      incomingDiv.classList.add('hidden');
+      currentCall.on('stream', (remoteStream) => { remoteVideo.srcObject = remoteStream; statusP.textContent = 'Разговор начат'; });
+      currentCall.on('close', endCall);
+    };
+
+    rejectBtn.onclick = () => {
+      if (incomingCall) { incomingCall.close(); incomingCall = null; }
+      incomingDiv.classList.add('hidden');
+    };
+  </script>
+</body>
+</html>
